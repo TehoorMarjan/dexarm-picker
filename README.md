@@ -32,7 +32,9 @@ QT_QPA_PLATFORM=offscreen pdm run pytest
 
 ## Using the application
 
-The first eight macros have compact buttons; remaining macros are available from **More macros**. Left-click a visible macro button to submit it; right-click to open its editor preselected for that macro. Editing is available while disconnected or faulted. Saving persists the changes; cancelling the dialog discards them. Macros are user-authored; the application ships with no preset motion macros.
+Compact macro buttons fill two rows according to the available window width; remaining macros are available from **More macros**. Resizing reveals or moves buttons into the dropdown while preserving their configured order. Names display literal characters, including `&`. Left-click a visible macro button to submit it; right-click to open its editor preselected for that macro. Editing is available while disconnected or faulted. Saving persists the changes; cancelling the dialog discards them. Macros are user-authored; the application ships with no preset motion macros.
+
+The connection indicator is green after receiving data from the robot, orange while waiting for the first reply or after more than two seconds without incoming data, and the system text color when disconnected. Incoming idle `wait` messages count even when hidden from the trace. Orange indicates communication uncertainty without blocking manual recovery commands once the serial startup period has finished.
 
 Press Enter in the editor to submit and Shift+Enter to insert a newline. The Command queue labels a manual submission using its first nonempty line. The editor clears only after the worker accepts the submission; validation failure keeps the draft, and edits made while submission is pending are preserved. Use Up/Down at the editor boundary to browse the session's last 200 submitted multiline entries; Down at the newest entry restores the current draft. Normal arrow movement within the text continues to edit multiline code. Submissions appear as cancellable blocks in the separate Command queue; the trace shows serial activity.
 

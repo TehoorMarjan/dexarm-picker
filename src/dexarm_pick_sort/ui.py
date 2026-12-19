@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction, QBrush, QColor, QContextMenuEvent, QFontDatabase, QKeyEvent,
     QMouseEvent, QTextCharFormat, QTextCursor,
@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -139,6 +138,22 @@ class MacroButton(QPushButton):
         if event.reason() == QContextMenuEvent.Reason.Keyboard:
             self.edit_requested.emit()
         event.accept()
+
+
+class MacroPanel(QWidget):
+    """Notify the window when the available width or native button sizing changes."""
+
+    reflow_requested = Signal()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.reflow_requested.emit()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.ApplicationFontChange,
+                            QEvent.Type.StyleChange):
+            self.reflow_requested.emit()
 
 
 class MacroDialog(QDialog):
@@ -273,11 +288,16 @@ class MainWindow(QMainWindow):
         self.controller = controller
         self.trace_entries: list[TraceEntry] = []
         self._connected = bool(controller.connected)
+        self._connection_health = getattr(controller, "connection_health", "disconnected")
+        self._port_open = self._connection_health != "disconnected"
         self._paused = False
         self._fault = ""
         self._blocks: dict[str, object] = {}
         self._pending_manual: dict[str, tuple[int, str]] = {}
         self._macro_buttons: list[QPushButton] = []
+        self._macro_button_cache: list[MacroButton] = []
+        self._macro_reflow_pending = False
+        self._macro_menu_start: int | None = None
         self.setWindowTitle("DexArm · Control desk")
         self.resize(1280, 900)
         self.setMinimumSize(1020, 740)
@@ -285,6 +305,7 @@ class MainWindow(QMainWindow):
         self._build_menu()
         controller.ports_changed.connect(self._ports_changed)
         controller.connection_changed.connect(self._connection_changed)
+        controller.connection_health_changed.connect(self._connection_health_changed)
         controller.exchange.connect(self._append_exchange)
         controller.queue_changed.connect(self._queue_changed)
         controller.state_changed.connect(self._state_changed)
@@ -292,7 +313,7 @@ class MainWindow(QMainWindow):
         controller.submission_accepted.connect(self._submission_accepted)
         controller.submission_rejected.connect(self._submission_rejected)
         self._render_macros()
-        self._update_controls()
+        self._connection_health_changed(self._connection_health, "")
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -350,10 +371,10 @@ class MainWindow(QMainWindow):
 
         macros = QGroupBox("Macros")
         macro_layout = QVBoxLayout(macros)
-        self.macro_grid = QGridLayout()
-        self.macro_grid.setSpacing(6)
-        self.macro_grid.setColumnStretch(4, 1)
-        macro_layout.addLayout(self.macro_grid)
+        self.macro_panel = MacroPanel()
+        self.macro_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.macro_panel.reflow_requested.connect(self._schedule_macro_reflow)
+        macro_layout.addWidget(self.macro_panel)
         macro_footer = QHBoxLayout()
         self.macro_hint = QLabel()
         self.macro_hint.setWordWrap(True)
@@ -362,6 +383,7 @@ class MainWindow(QMainWindow):
         self.more_macros_button = QToolButton()
         self.more_macros_button.setText("More macros")
         self.more_macros_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.more_macros_button.setMenu(QMenu(self.more_macros_button))
         macro_footer.addWidget(self.more_macros_button)
         manage = QPushButton("Manage macros…")
         manage.clicked.connect(lambda: self._manage_macros())
@@ -480,33 +502,71 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(manage)
 
     def _render_macros(self) -> None:
-        while self.macro_grid.count():
-            item = self.macro_grid.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        self._macro_buttons.clear()
-        for index, macro in enumerate(self.settings.macros[:8]):
-            button = MacroButton(macro.name)
+        for button in self._macro_button_cache:
+            button.hide()
+            button.deleteLater()
+        self._macro_button_cache.clear()
+        self._macro_menu_start = None
+        for macro in self.settings.macros:
+            # Native buttons and actions interpret '&' as a mnemonic marker.
+            # Escape only those labels; stored names, tooltips, and submissions
+            # keep the user's literal text.
+            button = MacroButton(macro.name.replace("&", "&&"), self.macro_panel)
+            button.setAccessibleName(macro.name)
+            button.setProperty("macro_id", macro.id)
             button.setMaximumWidth(180)
             button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             button.setToolTip(f"Enqueue {macro.name}\nRight-click to edit\n\n{macro.code}")
             button.clicked.connect(lambda _checked=False, m=macro: self._submit(m.code, m.name))
             button.edit_requested.connect(lambda macro_id=macro.id: self._manage_macros(macro_id))
-            self._macro_buttons.append(button)
-            self.macro_grid.addWidget(button, index // 4, index % 4, Qt.AlignmentFlag.AlignLeft)
+            self._macro_button_cache.append(button)
         self.macro_hint.setText("No macros yet. Add command sequences with Manage macros.")
         self.macro_hint.setVisible(not self.settings.macros)
-        previous = self.more_macros_button.menu()
-        menu = QMenu(self.more_macros_button)
-        for macro in self.settings.macros[8:]:
-            action = menu.addAction(macro.name)
-            action.setToolTip(macro.code)
-            action.triggered.connect(lambda _checked=False, m=macro: self._submit(m.code, m.name))
-        self.more_macros_button.setMenu(menu)
-        if previous:
-            previous.deleteLater()
-        self.more_macros_button.setVisible(len(self.settings.macros) > 8)
+        self._reflow_macros()
         self._update_controls()
+
+    def _schedule_macro_reflow(self) -> None:
+        if not self._macro_reflow_pending:
+            self._macro_reflow_pending = True
+            QTimer.singleShot(0, self._reflow_macros)
+
+    def _reflow_macros(self) -> None:
+        self._macro_reflow_pending = False
+        available = self.macro_panel.contentsRect().width()
+        spacing = 6
+        height = max((button.sizeHint().height() for button in self._macro_button_cache), default=0)
+        row = 0
+        left = 0
+        visible = []
+        for button in self._macro_button_cache:
+            width = min(180, button.sizeHint().width())
+            if left and left + width > available:
+                row += 1
+                left = 0
+            if row >= 2 or width > available:
+                break
+            button.setGeometry(left, row * (height + spacing), width, height)
+            visible.append(button)
+            left += width + spacing
+        count = len(visible)
+        for index, button in enumerate(self._macro_button_cache):
+            button.setVisible(index < count)
+        self._macro_buttons = visible
+        target_height = (row + 1) * (height + spacing) - spacing if visible else 0
+        # If the third row caused the loop to stop, only two rows were placed.
+        target_height = min(2 * height + spacing, target_height) if visible else 0
+        if self.macro_panel.height() != target_height:
+            self.macro_panel.setFixedHeight(target_height)
+        if count != self._macro_menu_start:
+            self._macro_menu_start = count
+            menu = self.more_macros_button.menu()
+            menu.clear()
+            for macro in self.settings.macros[count:]:
+                action = menu.addAction(macro.name.replace("&", "&&"))
+                action.setData(macro.id)
+                action.setToolTip(f"{macro.name}\n\n{macro.code}")
+                action.triggered.connect(lambda _checked=False, m=macro: self._submit(m.code, m.name))
+        self.more_macros_button.setVisible(count < len(self.settings.macros))
 
     def _manage_macros(self, selected_id: str | None = None) -> None:
         dialog = MacroDialog(self.settings.macros, self, selected_id=selected_id)
@@ -535,7 +595,7 @@ class MainWindow(QMainWindow):
 
     def _toggle_connection(self) -> None:
         try:
-            if self._connected:
+            if self._port_open or self._connected:
                 self.controller.disconnect_device()
                 return
             device = self.port_combo.currentText().strip()
@@ -560,10 +620,24 @@ class MainWindow(QMainWindow):
 
     def _connection_changed(self, connected: bool, message: str) -> None:
         self._connected = connected
-        self.connection_status.setText(f"● {'Connected' if connected else 'Disconnected'}")
-        self.connection_status.setToolTip(message)
         self.statusBar().showMessage(message or ("Connected" if connected else "Disconnected"))
         self._refresh_queue_status()
+        self._update_controls()
+
+    def _connection_health_changed(self, state: str, description: str) -> None:
+        self._connection_health = state
+        self._port_open = state != "disconnected"
+        self.connection_status.setToolTip(description)
+        if state == "connected":
+            self.connection_status.setText("● Connected")
+            self.connection_status.setStyleSheet("color: #2e9d50;")
+        elif state == "waiting":
+            self.connection_status.setText("● Waiting for reply")
+            self.connection_status.setStyleSheet("color: #c47f17;")
+        else:
+            self.connection_status.setText("● Disconnected")
+            self.connection_status.setStyleSheet("")
+            self.connection_status.setPalette(self.connection_status.parentWidget().palette())
         self._update_controls()
 
     def _send_commands(self) -> None:
@@ -688,9 +762,10 @@ class MainWindow(QMainWindow):
 
     def _update_controls(self) -> None:
         enabled = self._connected and not self._fault
-        self.connect_button.setText("Disconnect" if self._connected else "Connect")
-        self.port_combo.setEnabled(not self._connected)
-        self.baud_combo.setEnabled(not self._connected)
+        port_open = self._port_open or self._connected
+        self.connect_button.setText("Disconnect" if port_open else "Connect")
+        self.port_combo.setEnabled(not port_open)
+        self.baud_combo.setEnabled(not port_open)
         self.send_button.setEnabled(bool(enabled))
         self.more_macros_button.setEnabled(bool(enabled))
         self.pause_button.setEnabled(bool(enabled))

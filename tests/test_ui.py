@@ -9,16 +9,17 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QTextCursor
+from PySide6.QtGui import QColor, QFont, QKeySequence, QPalette, QTextCursor
 from PySide6.QtWidgets import QDialog, QLabel
 
 from dexarm_pick_sort.storage import Macro, Settings
-from dexarm_pick_sort.ui import MacroDialog, MainWindow
+from dexarm_pick_sort.ui import MacroButton, MacroDialog, MainWindow
 
 
 class FakeController(QObject):
     ports_changed = Signal(object)
     connection_changed = Signal(bool, str)
+    connection_health_changed = Signal(str, str)
     exchange = Signal(str, str)
     queue_changed = Signal(object)
     state_changed = Signal(bool, str)
@@ -29,6 +30,7 @@ class FakeController(QObject):
     def __init__(self):
         super().__init__()
         self.connected = False
+        self.connection_health = "disconnected"
         for name in ("refresh_ports", "connect_device", "disconnect_device", "submit",
                      "cancel", "pause", "resume", "shutdown"):
             setattr(self, name, Mock())
@@ -44,6 +46,7 @@ def desk(qtbot):
     window = MainWindow(settings, store, controller)
     qtbot.addWidget(window)
     window.show()
+    qtbot.waitUntil(lambda: len(window._macro_buttons) == 10)
     return window, controller, store
 
 
@@ -150,9 +153,12 @@ def test_history_does_not_replace_wrapped_visual_line_navigation(desk, qtbot):
     assert editor.toPlainText() == draft
 
 
-def test_first_eight_macros_are_buttons_and_rest_are_in_menu(desk, qtbot):
+def test_compact_direct_macros_and_overflow_submit_in_order(desk, qtbot):
     window, controller, _store = desk
-    assert len(window._macro_buttons) == 8
+    window.settings.macros = [Macro(str(index), f"Macro {index}", f"G0 X{index}") for index in range(40)]
+    window._render_macros()
+    count = len(window._macro_buttons)
+    assert 8 <= count < 40
     assert all(button.isVisible() for button in window._macro_buttons)
     assert all(button.width() <= 180 for button in window._macro_buttons)
     assert all(button.height() == button.sizeHint().height() for button in window._macro_buttons)
@@ -160,12 +166,124 @@ def test_first_eight_macros_are_buttons_and_rest_are_in_menu(desk, qtbot):
     qtbot.mouseClick(window._macro_buttons[3], Qt.MouseButton.LeftButton)
     controller.submit.assert_not_called()
     actions = window.more_macros_button.menu().actions()
-    assert [action.text() for action in actions] == ["Macro 8", "Macro 9"]
+    assert [action.text() for action in actions] == [f"Macro {index}" for index in range(count, 40)]
     controller.connection_changed.emit(True, "Connected")
     qtbot.mouseClick(window._macro_buttons[3], Qt.MouseButton.LeftButton)
     actions[1].trigger()
     assert controller.submit.call_args_list[0].args == ("G0 X3", "Macro 3")
-    assert controller.submit.call_args_list[1].args == ("G0 X9", "Macro 9")
+    assert controller.submit.call_args_list[1].args == (f"G0 X{count + 1}", f"Macro {count + 1}")
+
+
+def test_macro_ampersands_are_literal_only_in_native_labels(desk, qtbot):
+    window, controller, _store = desk
+    names = ["Pump & release", "A&&B", "&", "&&&"]
+    names.extend(f"Macro {index}" for index in range(40))
+    names.append("Last && & macro")
+    window.settings.macros = [Macro(str(index), name, f"G0 X{index}") for index, name in enumerate(names)]
+    window._render_macros()
+    for button in window._macro_buttons:
+        raw_name = names[int(button.property("macro_id"))]
+        assert button.text() == raw_name.replace("&", "&&")
+        assert button.accessibleName() == raw_name
+        assert button.shortcut().isEmpty()
+        assert raw_name in button.toolTip()
+    actions = window.more_macros_button.menu().actions()
+    for action in actions:
+        raw_name = names[int(action.data())]
+        assert action.text() == raw_name.replace("&", "&&")
+        assert QKeySequence.mnemonic(action.text()).isEmpty()
+        assert raw_name in action.toolTip()
+    dialog = MacroDialog(window.settings.macros, window)
+    qtbot.addWidget(dialog)
+    assert dialog.list.item(0).text() == "Pump & release"
+    assert dialog.name.text() == "Pump & release"
+    dialog.list.setCurrentRow(1)
+    assert dialog.name.text() == "A&&B"
+    controller.connection_changed.emit(True, "Ready")
+    qtbot.mouseClick(window._macro_buttons[0], Qt.MouseButton.LeftButton)
+    actions[-1].trigger()
+    assert controller.submit.call_args_list[0].args == ("G0 X0", "Pump & release")
+    assert controller.submit.call_args_list[1].args == (f"G0 X{len(names) - 1}", "Last && & macro")
+    assert [macro.name for macro in window.settings.macros] == names
+
+
+def test_macros_reflow_into_two_rows_on_resize_and_font_change_without_duplicates(desk, qtbot):
+    window, _controller, _store = desk
+    window.settings.macros = [Macro(str(index), f"Macro {index}", f"G0 X{index}") for index in range(80)]
+    window._render_macros()
+    cached_buttons = list(window._macro_button_cache)
+    menu = window.more_macros_button.menu()
+
+    def assert_geometry_and_order():
+        visible = window._macro_buttons
+        assert len({button.y() for button in visible}) == 2
+        for index, button in enumerate(visible):
+            assert window.macro_panel.rect().contains(button.geometry())
+            assert button.width() <= 180
+            assert all(not button.geometry().intersects(other.geometry()) for other in visible[index + 1:])
+        ids = [button.property("macro_id") for button in visible] + [action.data() for action in menu.actions()]
+        assert ids == [str(index) for index in range(80)]
+        assert window._macro_button_cache == cached_buttons
+        assert len(window.macro_panel.findChildren(MacroButton)) == 80
+        assert window.more_macros_button.menu() is menu
+
+    window.resize(1020, 900)
+    qtbot.waitUntil(lambda: not window._macro_reflow_pending and window.macro_panel.width() < 1020)
+    narrow_count = len(window._macro_buttons)
+    assert narrow_count >= 8
+    assert_geometry_and_order()
+    window.resize(1800, 900)
+    qtbot.waitUntil(lambda: len(window._macro_buttons) > narrow_count)
+    wide_count = len(window._macro_buttons)
+    assert_geometry_and_order()
+    font = QFont(window.macro_panel.font())
+    font.setPointSize(font.pointSize() + 8)
+    window.macro_panel.setFont(font)
+    qtbot.waitUntil(lambda: len(window._macro_buttons) < wide_count)
+    assert_geometry_and_order()
+
+
+def test_health_badge_tracks_rx_health_independently_of_readiness_and_theme(desk, qtbot):
+    window, controller, _store = desk
+    palette = QPalette(window.palette())
+    palette.setColor(QPalette.ColorRole.WindowText, QColor("#dae1e8"))
+    window.setPalette(palette)
+    themed_color = window.connection_status.palette().color(QPalette.ColorRole.WindowText)
+    assert window.connection_status.text() == "● Disconnected"
+    assert window.connection_status.styleSheet() == ""
+    controller.connection_health_changed.emit("waiting", "Serial port opened; awaiting device traffic")
+    assert window.connection_status.text() == "● Waiting for reply"
+    assert "#c47f17" in window.connection_status.styleSheet()
+    assert window.connect_button.text() == "Disconnect"
+    assert not window.port_combo.isEnabled()
+    assert not window.baud_combo.isEnabled()
+    assert not window.send_button.isEnabled()
+    qtbot.mouseClick(window.connect_button, Qt.MouseButton.LeftButton)
+    controller.disconnect_device.assert_called_once()
+    controller.connect_device.assert_not_called()
+    # First RX can precede protocol readiness; readiness must not recolor the badge.
+    controller.connection_health_changed.emit("connected", "Received device traffic")
+    assert window.connection_status.text() == "● Connected"
+    assert "#2e9d50" in window.connection_status.styleSheet()
+    assert not window.send_button.isEnabled()
+    controller.connection_changed.emit(False, "Still initializing")
+    assert window.connection_status.text() == "● Connected"
+    controller.connection_changed.emit(True, "Ready")
+    controller.connection_health_changed.emit("waiting", "No bytes received recently")
+    assert window.send_button.isEnabled()  # A quiet device must still accept recovery commands.
+    assert window.connection_status.text() == "● Waiting for reply"
+    window.command_editor.setPlainText("M114")
+    qtbot.keyClick(window.command_editor, Qt.Key.Key_Return)
+    controller.submit.assert_called_once_with("M114", "M114")
+    controller.connection_health_changed.emit("connected", "Reply received")
+    assert "#2e9d50" in window.connection_status.styleSheet()
+    controller.connection_changed.emit(False, "Disconnected")
+    controller.connection_health_changed.emit("disconnected", "Serial port closed")
+    assert window.connection_status.text() == "● Disconnected"
+    assert window.connection_status.styleSheet() == ""
+    assert window.connection_status.palette().color(QPalette.ColorRole.WindowText) == themed_color
+    assert window.port_combo.isEnabled()
+    assert window.connect_button.text() == "Connect"
 
 
 @pytest.mark.parametrize("faulted", [False, True])

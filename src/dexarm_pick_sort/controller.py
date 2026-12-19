@@ -16,6 +16,7 @@ from .protocol import ProtocolEngine
 class SerialWorker(QObject):
     ports_changed = Signal(object)
     connection_changed = Signal(bool, str)
+    connection_health_changed = Signal(str, str)
     exchange = Signal(str, str)
     queue_changed = Signal(object)
     state_changed = Signal(bool, str)
@@ -30,6 +31,8 @@ class SerialWorker(QObject):
         self._timer = None
         self._ready_at = 0.0
         self._device = ""
+        self._connection_health = "disconnected"
+        self._last_received = None
         self.engine = ProtocolEngine(
             self._send, self._changed, self._notice,
             ack_timeout=ack_timeout, max_line_bytes=max_line_bytes,
@@ -53,6 +56,11 @@ class SerialWorker(QObject):
             logger.info(message)
         self.notice.emit(message)
 
+    def _set_connection_health(self, state: str, description: str):
+        if state != self._connection_health:
+            self._connection_health = state
+            self.connection_health_changed.emit(state, description)
+
     @Slot()
     def refresh_ports(self):
         try:
@@ -70,6 +78,7 @@ class SerialWorker(QObject):
             options = {"exclusive": True} if os.name == "posix" else {}
             self._port = serial.Serial(device, baudrate, timeout=0, write_timeout=0.5, **options)
             self._buffer.clear()
+            self._set_connection_health("waiting", f"Waiting for reply from {device}")
             # Opening USB serial can reset firmware. Drain and display startup traffic
             # before enabling submissions; do not flush away any exchange evidence.
             self._ready_at = monotonic() + 2.0
@@ -84,6 +93,7 @@ class SerialWorker(QObject):
     def disconnect_device(self):
         port, self._port = self._port, None
         self._ready_at = 0.0
+        self._last_received = None
         if self._buffer:
             self.exchange.emit("RX", self._buffer.decode("ascii", errors="backslashreplace"))
             self._buffer.clear()
@@ -95,6 +105,7 @@ class SerialWorker(QObject):
                 logger.warning("Closing serial port: {}", exc)
             logger.info("Serial port closed: {}", self._device)
         self.connection_changed.emit(False, "Disconnected")
+        self._set_connection_health("disconnected", "Disconnected")
 
     def _send(self, payload: bytes):
         if self._port is None:
@@ -112,6 +123,13 @@ class SerialWorker(QObject):
         try:
             # Bound work per tick so a noisy device cannot starve cancellation slots.
             payload = self._port.read(min(self._port.in_waiting, 65536))
+            if payload:
+                self._last_received = monotonic()
+                self._set_connection_health("connected", f"Receiving data from {self._device}")
+            elif self._last_received is not None and monotonic() - self._last_received > 2.0:
+                self._set_connection_health(
+                    "waiting", f"No data from {self._device} for over 2 seconds"
+                )
             self._buffer.extend(payload)
             while b"\n" in self._buffer:
                 end = self._buffer.index(b"\n") + 1
@@ -132,7 +150,7 @@ class SerialWorker(QObject):
                 else:
                     self._ready_at = 0.0
                     self.engine.connect()
-                    self.connection_changed.emit(True, f"Connected to {self._device}")
+                    self.connection_changed.emit(True, f"Serial port open: {self._device}")
             self.engine.tick()
         except (OSError, serial.SerialException) as exc:
             self._notice(f"Serial connection lost: {exc}")
@@ -172,6 +190,7 @@ class Controller(QObject):
 
     ports_changed = Signal(object)
     connection_changed = Signal(bool, str)
+    connection_health_changed = Signal(str, str)
     exchange = Signal(str, str)
     queue_changed = Signal(object)
     state_changed = Signal(bool, str)
@@ -189,6 +208,7 @@ class Controller(QObject):
     def __init__(self, *, ack_timeout: float = 30.0, max_line_bytes: int = 95):
         super().__init__()
         self.connected = False
+        self.connection_health = "disconnected"
         self._closed = False
         self._thread = QThread(self)
         self._thread.setObjectName("DexArm serial")
@@ -200,6 +220,7 @@ class Controller(QObject):
                      "submission_accepted", "submission_rejected"):
             getattr(self._worker, name).connect(getattr(self, name))
         self._worker.connection_changed.connect(self._on_connection)
+        self._worker.connection_health_changed.connect(self._on_connection_health)
         for signal_name, method in (
             ("_refresh", "refresh_ports"), ("_connect", "connect_device"),
             ("_disconnect", "disconnect_device"), ("_submit", "submit"),
@@ -212,6 +233,11 @@ class Controller(QObject):
     def _on_connection(self, connected: bool, description: str):
         self.connected = connected
         self.connection_changed.emit(connected, description)
+
+    @Slot(str, str)
+    def _on_connection_health(self, state: str, description: str):
+        self.connection_health = state
+        self.connection_health_changed.emit(state, description)
 
     def refresh_ports(self):
         self._refresh.emit()
