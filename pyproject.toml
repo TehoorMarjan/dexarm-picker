@@ -1,0 +1,33 @@
+[project]
+name = "dexarm-pick-sort"
+version = "0.1.0"
+description = "A basic interface to test the DexArm picking and sorting capabilities"
+authors = [
+    {name = "Tehoor Marjan", email = "tehoor.marjan@gmail.com"},
+]
+dependencies = ["PySide6>=6.12.1", "click>=8.5.1", "pyserial>=3.5", "platformdirs>=4.16.0", "loguru>=0.8.0"]
+requires-python = ">=3.14,<3.16"
+readme = "README.md"
+license = "MIT"
+
+[build-system]
+requires = ["pdm-backend"]
+build-backend = "pdm.backend"
+
+
+[project.scripts]
+pick = "dexarm_pick_sort.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+qt_api = "pyside6"
+
+[tool.pdm]
+distribution = true
+
+
+[dependency-groups]
+test = [
+    "pytest>=9.2.0",
+    "pytest-qt>=4.5.0",
+]
