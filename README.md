@@ -1,69 +1,209 @@
 # DexArm Pick & Sort
 
-A desktop serial console for sending user-authored G-code to a DexArm. It provides a small macro library, an editor, and a visible command trace. It does not configure or move the arm automatically.
+A desktop control desk for your DexArm: send G-code, save repeatable command
+sequences as macros, and see what the robot sends back.
 
-## Requirements and setup
+![DexArm control desk showing connection controls, macros, the command editor, command queue, and serial trace](assets/screenshot-gui.png)
 
-Use Python 3.14 or 3.15. Install [PDM](https://pdm-project.org/) and the project, including its test group:
+*The screenshot shows a personal macro collection. Your first launch starts with
+an empty macro library, ready for your own commands.*
+
+## Get started on Windows
+
+1. Download **pick.exe** from [GitHub Releases](https://github.com/TehoorMarjan/dexarm-picker/releases).
+2. Save it in a folder of your choice and double-click it.
+3. Connect your DexArm as described below.
+
+The download is for **Windows x64**. You do not need to install Python or PDM.
+The app starts disconnected and does not home, configure, or move the arm on
+its own. You decide which commands to send.
+
+## Connect your DexArm
+
+Power on the arm and connect it to your computer with a USB data cable. Close
+other serial monitors or robot-control apps that might already be using it.
+
+### Windows
+
+1. Open **Device Manager → Ports (COM & LPT)** and find the arm's serial port,
+   for example **COM3**. Unplugging and reconnecting the USB cable can help you
+   identify which entry belongs to the arm.
+2. In the app, click **Refresh** and select that port under **Serial port**.
+   You can also type the port name yourself.
+3. Set **Baud** to **115200**, unless your firmware uses a different rate.
+4. Click **Connect** and allow a few seconds for the serial connection to settle.
+
+If no port appears, check the power and data cable. If Device Manager shows an
+unrecognized USB device, install the appropriate USB serial driver supplied by
+the device manufacturer, then refresh the list.
+
+### Linux
+
+The connection controls work the same way, but the port name is usually
+`/dev/ttyACM0` or `/dev/ttyUSB0`. Plug in the arm, click **Refresh**, select its
+port, set **Baud**, and click **Connect**.
+
+The Windows executable does not run natively on Linux. Use a Linux build, or
+follow the [contributor setup](#contributing) to run the app with PDM.
+
+If connecting fails with **Permission denied**, check the port's owner and group:
 
 ```sh
-pdm install -G test
+ls -l /dev/ttyACM0
+id -nG
 ```
 
-Start the application disconnected, then choose a device in the device selector:
+Replace the device path with yours. Your user needs access to its serial-device
+group. On Debian/Ubuntu this is commonly `dialout`:
 
 ```sh
+sudo usermod -aG dialout "$USER"
+```
+
+Other distributions may use a different group, such as `uucp`. Use the group
+shown for your device, then log out and back in before trying again.
+
+### Check the connection
+
+The top-right indicator shows **Connected** in green after data arrives from
+the robot. **Waiting for reply** in orange means no data has arrived recently;
+it does not necessarily mean the port is closed.
+
+For a first check, send `M115` as described below. It requests firmware
+information without commanding motion. Click **Disconnect** when you are done.
+
+## Send commands or a short program
+
+1. Connect the arm.
+2. Type or paste G-code into the **Command editor**, with one command per line.
+3. Click **Enqueue commands**, or press **Enter**, to submit the whole editor.
+4. Watch **Command queue** for progress and **Serial trace** for replies.
+
+For example, this two-line program requests firmware information and the
+reported position without commanding movement:
+
+```gcode
+M115
+M114
+```
+
+Use **Shift+Enter** to add a line without sending. You can paste a longer program
+into the editor in the same way. Blank lines and lines starting with `;` are
+ignored. The app sends commands in order; a later submission waits behind
+earlier work rather than mixing its lines into it.
+
+The editor clears when the submission is accepted. If validation fails, your
+draft stays in place. Use **Up/Down** at the start/end of the editor to recall
+previous submissions from the current session.
+
+### Pause, cancel, and inspect
+
+- **Pause** stops sending further commands; **Resume** continues dispatch.
+- Select a batch in **Command queue**, then click **Cancel selected** to discard
+  its commands that have not yet been sent.
+- **Save trace…** exports the serial conversation for later inspection or
+  troubleshooting. Traffic is not automatically saved.
+- Uncheck **Show wait messages** to hide repetitive idle messages.
+- **Clear log** clears the trace, not your editor, macros, or command queue.
+
+**Pause, cancel, and disconnect are not emergency stops:** they cannot undo
+motion already accepted by the arm. Likewise, an acknowledgement means the arm
+accepted a command, not that physical movement has finished. Check your code,
+tool setup, and workspace before sending motion commands. After a disconnect,
+pending work is discarded rather than automatically replayed.
+
+## Create and organize macros
+
+A macro is a named sequence of G-code commands you want to use again. You can
+create and edit macros while disconnected; saving a macro does not execute it.
+
+### Program a macro
+
+1. Click **Manage macros…**, then **Add**.
+2. Enter a short **Name**, such as `Check robot`.
+3. In **Commands**, enter one G-code command per line. For a first macro, use
+   the `M115` / `M114` example above.
+4. Click **Save** to keep your changes and return to the main window.
+
+Each macro needs both a name and commands. Macros and their order are saved
+between launches; **Cancel** discards your changes to the macro library.
+
+### Organize and edit
+
+- Select a macro in **Manage macros…** to change its name or commands.
+- Use **↑ / ↓** to move it in the list. Put frequently used macros first.
+- Use **Remove** to delete the selected macro, then **Save**.
+- Right-click a visible macro button to open its editor directly.
+
+The main window shows up to two rows of macro buttons. If they do not all fit,
+the rest appear under **More macros**. Widening the window reveals more buttons
+while keeping your chosen order.
+
+### Run a macro
+
+Connect the arm, then **left-click the macro's button** or choose it from
+**More macros**. This immediately enqueues its commands as one named batch;
+it does not just load them into the editor. Follow its progress in
+**Command queue**, just like a manual submission.
+
+## Contributing
+
+### Set up a PDM workspace
+
+Install Git, [Python](https://www.python.org/downloads/), and
+[PDM](https://pdm-project.org/). **Python 3.14 is the tested development and build
+version**; the project also allows Python 3.15, which has not been validated here.
+
+Clone the repository and install its locked dependencies, including the test
+tools. PDM creates and manages the project's virtual environment:
+
+```sh
+git clone https://github.com/TehoorMarjan/dexarm-picker.git
+cd dexarm-picker
+pdm use 3.14
+pdm install --frozen-lockfile -G test
 pdm run pick
 ```
 
-To select a device and baud rate explicitly:
+You do not need to activate the virtual environment manually. The source app
+has the same interface as the executable. To choose a port from the terminal:
 
 ```sh
+# Windows
+pdm run pick -d COM3 -b 115200
+
+# Linux
 pdm run pick -d /dev/ttyACM0 -b 115200
 ```
 
-The command accepts `-d/--device`, `-b/--baudrate` (defaulting to the saved value or `115200`), `--config PATH`, `--ack-timeout` (default 30 seconds), `--max-line-bytes` (default 95), and `--debug`. Use `pdm run pick --help` for the installed command's option details. The maximum line length depends on the firmware build; set it to the limit for your device.
+Use `pdm run pick --help` for all command-line options.
 
-Run the test suite with:
+### Run tests
+
+```sh
+pdm run pytest
+```
+
+For headless Linux environments:
 
 ```sh
 QT_QPA_PLATFORM=offscreen pdm run pytest
 ```
 
-## Using the application
+### Build an executable
 
-Compact macro buttons fill two rows according to the available window width; remaining macros are available from **More macros**. Resizing reveals or moves buttons into the dropdown while preserving their configured order. Names display literal characters, including `&`. Left-click a visible macro button to submit it; right-click to open its editor preselected for that macro. Editing is available while disconnected or faulted. Saving persists the changes; cancelling the dialog discards them. Macros are user-authored; the application ships with no preset motion macros.
+```sh
+pdm install --frozen-lockfile -G build
+pdm run build-exe
+```
 
-The connection indicator is green after receiving data from the robot, orange while waiting for the first reply or after more than two seconds without incoming data, and the system text color when disconnected. Incoming idle `wait` messages count even when hidden from the trace. Orange indicates communication uncertainty without blocking manual recovery commands once the serial startup period has finished.
+Build on Windows for `dist/pick.exe`, or on Linux for `dist/pick`. PyInstaller
+does not cross-compile Windows executables from Linux.
 
-Press Enter in the editor to submit and Shift+Enter to insert a newline. The Command queue labels a manual submission using its first nonempty line. The editor clears only after the worker accepts the submission; validation failure keeps the draft, and edits made while submission is pending are preserved. Use Up/Down at the editor boundary to browse the session's last 200 submitted multiline entries; Down at the newest entry restores the current draft. Normal arrow movement within the text continues to edit multiline code. Submissions appear as cancellable blocks in the separate Command queue; the trace shows serial activity.
+## Further reading
 
-Newly appended queue blocks scroll into view, including when older rows have been discarded. Your selected batch remains selected for cancellation; status and acknowledgement updates preserve the scroll position.
-
-Routine acknowledgment notifications and static instructional hints are omitted. Queue status and real errors remain visible, along with empty-state placeholders.
-
-Submissions are appended in order and are not interleaved. Cancel removes commands that have not yet been sent; it cannot undo motion already accepted by the controller, and an interrupted command is not automatically resent. Pause stops further dispatch while connected. On disconnect, pending commands are discarded; the trace and editor contents are retained, and any in-flight command is shown as uncertain.
-
-The trace is held in memory, with at most 6,000 rendered lines. Toggle **Show wait messages** to show or hide received idle `wait` lines, including earlier messages. Hidden waits are retained and included in **Save trace** exports. **Clear log** discards the current trace from both the view and memory; subsequent exports contain only traffic received or sent after clearing. Clearing does not affect the connection, command queue, editor, application logs, or previously saved files. The visibility choice lasts for the current application session.
-
-UART traffic is not automatically saved. Application logs use the platform's application log directory (on Linux, typically `~/.local/state/dexarm-pick-sort/log/application.log`). Settings use `platformdirs`' user configuration directory (on Linux, `~/.config/dexarm-pick-sort/settings.json`); `--config PATH` selects another settings file.
-
-## Serial and motion safety
-
-The application sends unnumbered G-code one line at a time. An `ok` token at the start of a response acknowledges the command, including responses with additional `N`, `P`, or `B` fields; `wait` and busy messages do not acknowledge a command. An acknowledgement means the line was accepted, not that physical motion has completed. `M400` can be used in user-authored code when firmware-level motion completion is required.
-
-Ordinary firmware `Error` and `Unknown command` responses are reported without locking the console. The application still waits for the command's `ok` before sending another line, then continues the queue. Affected batches remain marked **completed with errors**; the **Acknowledged** count does not imply that every action succeeded. You can send diagnostic or recovery commands without reconnecting. An error never triggers an automatic retry.
-
-Definite firmware halts (such as `Printer halted` / `kill()`), resend requests, checksum/line-number synchronization errors, unexpected controller restarts, serial write failures, and acknowledgment timeouts still stop dispatch. Reconnect after resolving the underlying problem; a killed controller may need a hardware reset. A timeout cannot establish whether the last command executed, so automatically sending further commands would risk associating a delayed reply with the wrong command. Position and firmware information responses are allowed. Blank lines and lines beginning with `;` are ignored, and oversized lines are rejected. Opening the serial connection includes a startup wait and input drain for startup output; it does not send initialization or motion commands.
-
-For example, DexArm's `ERROR:send font model cmd fail!!!` reports an internal rotary-module communication problem. If followed by `ok`, it does not invalidate the USB command stream. `M888 P6` selects that rotary module; the standard pump module is `P2`. Module selection changes and saves the tool offset and can cause motion, so choose the mode appropriate to the attached hardware.
-
-The protocol implementation draws on the [Bragauche DexArm serial reference](https://github.com/Cilyan/bragauche/blob/master/bragauche/dexarmserial.py) and the [Marlin command queue](https://github.com/MarlinFirmware/Marlin/blob/2.1.x/Marlin/src/gcode/queue.cpp). The Marlin source describes generic Marlin behavior; it does not guarantee that custom DexArm firmware behaves identically.
-
-## Validation
-
-Automated validation covers protocol flow control, recoverable command errors followed by acknowledgment, fatal and synchronization faults, persistence, keyboard and macro interactions, trace export, and real pseudo-terminal connection/disconnection handling. The reported rotary-module error exchange is covered by a regression test. The UI was also inspected using an offscreen render. Linux with Python 3.14 is the tested runtime; Python 3.15 is allowed by the dependency range but has not been tested here.
-
-A physical DexArm at `/dev/ttyACM0` was queried with `M115` and `M114` only. It reported Marlin `2.0.5.4`, and both commands were acknowledged. No motion command was sent.
-
-See [docs/architecture.md](docs/architecture.md) for the application structure and command-flow boundaries.
+- [Architecture](docs/architecture.md): components, command flow, and extension boundaries.
+- [Operational reference](docs/operations.md): advanced options, settings and logs,
+  protocol details, troubleshooting notes, and validation history.
+- [Build and release guide](docs/build-and-release.md): packaging details and
+  publishing a Windows release with a `vX.Y.Z` tag.

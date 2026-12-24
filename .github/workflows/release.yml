@@ -1,0 +1,122 @@
+name: Release Windows executable
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and verify Windows x64 executable
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Tag pushes have no branch filter: explicitly require a commit on main.
+      - name: Validate release tag and main ancestry
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Release tags must have the form vX.Y.Z (for example v1.2.3)."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The tagged commit must belong to main."
+            exit 1
+          fi
+
+      - name: Set up Python and PDM
+        uses: pdm-project/setup-pdm@v4
+        with:
+          python-version: '3.14'
+          architecture: x64
+          version: '2.29.8'
+          cache: true
+
+      - name: Install locked build dependencies
+        run: pdm install --frozen-lockfile -G build
+
+      - name: Build single-file Windows executable
+        run: pdm run build-exe
+
+      - name: Smoke-test standalone CLI and Qt startup
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          # Run a copy outside the checkout, without using PDM or the venv.
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'pick-smoke'
+          New-Item -ItemType Directory -Path $smokeDir -Force | Out-Null
+          Copy-Item dist/pick.exe $smokeDir
+          Push-Location $smokeDir
+          try {
+            & .\pick.exe --help
+            if ($LASTEXITCODE -ne 0) { throw 'Standalone --help failed.' }
+
+            $app = Start-Process .\pick.exe -PassThru -RedirectStandardOutput stdout.log -RedirectStandardError stderr.log
+            try {
+              $started = $false
+              for ($attempt = 0; $attempt -lt 30; $attempt++) {
+                Start-Sleep -Seconds 1
+                if ($app.HasExited) { throw 'Standalone GUI exited before completing startup.' }
+                if ((Test-Path stderr.log) -and (Select-String -Path stderr.log -Pattern 'DexArm Picker started' -Quiet)) {
+                  $started = $true
+                  break
+                }
+              }
+              if (-not $started) { throw 'Standalone Qt startup timed out.' }
+            } finally {
+              if (-not $app.HasExited) { taskkill /PID $app.Id /T /F | Out-Null }
+              Get-Content stderr.log
+            }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Upload verified executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: pick-windows-x64
+          path: dist/pick.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified executable
+        uses: actions/download-artifact@v8
+        with:
+          name: pick-windows-x64
+          path: dist
+
+      - name: Create release and attach pick.exe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/pick.exe --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/pick.exe \
+              --verify-tag --title "$RELEASE_TAG" --generate-notes
+          fi

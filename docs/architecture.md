@@ -2,6 +2,10 @@
 
 The application separates the user interface, serial lifecycle, and protocol decisions so command handling can be reasoned about independently of Qt.
 
+For everyday use, see the [README](../README.md). Detailed user-interface,
+protocol, and validation notes are in the [operational reference](operations.md);
+packaging and tag-driven publishing are covered in [build and release](build-and-release.md).
+
 ## Components
 
 - **CLI composition root** ([cli.py](../src/dexarm_pick_sort/cli.py)) parses device, config, and protocol options, then assembles the settings store, controller, and window.

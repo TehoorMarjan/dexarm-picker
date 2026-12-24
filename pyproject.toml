@@ -25,9 +25,15 @@ qt_api = "pyside6"
 [tool.pdm]
 distribution = true
 
+[tool.pdm.scripts]
+build-exe = "python -m PyInstaller --noconfirm --clean --onefile --name pick --paths src src/dexarm_pick_sort/__main__.py"
+
 
 [dependency-groups]
 test = [
     "pytest>=9.2.0",
     "pytest-qt>=4.5.0",
+]
+build = [
+    "pyinstaller>=6.16.0",
 ]
